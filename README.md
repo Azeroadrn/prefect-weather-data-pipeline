@@ -1,188 +1,141 @@
 # End-to-End Weather Data Pipeline Multi-Kota Jabodetabek
 
-Tugas Akhir Mata Kuliah **Rekayasa Data** — Pipeline ETL (*Extract, Transform, Load*) otomatis untuk mengumpulkan, membersihkan, mengklasifikasikan, dan menyimpan data cuaca per jam wilayah **Jabodetabek** (Jakarta, Bogor, Depok, Tangerang, Bekasi) menggunakan **Python**, **Pandas**, **Prefect**, dan **SQLite**.
+Tugas Akhir Mata Kuliah **Rekayasa Data** — Implementasi pipeline ETL (Extract, Transform, Load) otomatis untuk mengumpulkan, membersihkan, mengklasifikasikan, dan menyimpan data cuaca per jam wilayah **Jabodetabek** (Jakarta, Bogor, Depok, Tangerang, Bekasi) menggunakan **Python, Pandas, Prefect, dan SQLite**.
 
 ---
 
-## 1. Sumber Data & Struktur Proyek
+## Ringkasan Eksekutif (Executive Summary)
 
-- **Sumber Data**: [Open-Meteo Weather Forecast API](https://api.open-meteo.com/v1/forecast) (`https://api.open-meteo.com/v1/forecast`)
-- **Parameter API**: `hourly=temperature_2m,relative_humidity_2m,precipitation,wind_speed_10m`, `timezone=Asia/Jakarta`, `past_days=30`, `forecast_days=7`, `format=csv`
-- **Lokasi Target**: Jakarta (`-6.20, 106.85`), Bogor (`-6.60, 106.80`), Depok (`-6.40, 106.82`), Tangerang (`-6.18, 106.63`), Bekasi (`-6.24, 106.99`)
+Pipeline data cuaca Jabodetabek telah berhasil dibangun, diorkestrasi, dan diuji secara end-to-end. Sistem secara otomatis menarik data meteorologi per jam dari **Open-Meteo Weather Forecast API** untuk 5 kota di wilayah Jabodetabek dengan rentang waktu 30 hari historis dan 7 hari prakiraan (`past_days=30`, `forecast_days=7`). 
+
+Dari total **4.440 baris data mentah** (raw records) yang ditarik, seluruh data berhasil melewati tahap validasi skema, standardisasi tipe data, pengecekan duplikasi, pengayaan kategori cuaca, serta agregasi metrik harian tanpa kehilangan informasi (**100% kelengkapan data**), dan termuat secara terstruktur ke dalam basis data relasional SQLite (`data/weather.db`).
+
+---
+
+## 1. Sumber Data & Arsitektur Pipeline
+
+- **Sumber Data:** Open-Meteo Weather Forecast API (`https://api.open-meteo.com/v1/forecast`)
+- **Parameter API:** `hourly=temperature_2m,relative_humidity_2m,precipitation,wind_speed_10m`, `timezone=Asia/Jakarta`, `past_days=30`, `forecast_days=7`, `format=csv`
+- **Lokasi Target:** Jakarta (`-6.20, 106.85`), Bogor (`-6.60, 106.80`), Depok (`-6.40, 106.82`), Tangerang (`-6.18, 106.63`), Bekasi (`-6.24, 106.99`)
+
+### Alur Kerja Orkestrasi (Prefect Flow)
 
 ```text
-          prefect-weather-data-pipeline/
-          ├── data/
-          │   ├── raw/
-          │   │   └── weather_raw.csv        # Bukti dataset awal (raw dataset)
-          │   ├── processed/
-          │   │   └── weather_clean.csv      # Bukti dataset hasil transformasi
-          │   └── weather.db                 # Database SQLite (tabel: weather_jabodetabek)
-          ├── flows/
-          │   └── weather_pipeline.py        # @flow utama orkestrasi Extract -> Transform -> Load
-          ├── src/
-          │   ├── __init__.py                # Inisialisasi package src
-          │   ├── extract.py                 # @task penarikan data Open-Meteo API
-          │   ├── transform.py               # @task validasi, cleaning, klasifikasi, agregasi & simpan CSV
-          │   └── load.py                    # @task pemuatan dataset bersih ke SQLite
-          ├── deploy.py                      # Konfigurasi deployment & jadwal harian Prefect
-          ├── requirements.txt               # Daftar library inti (prefect, pandas, requests)
-          ├── .gitignore                     # Aturan file yang diabaikan Git
-          └── README.md                      # Dokumentasi proyek
++-----------------------------------------------------------------------+
+|                PREFECT FLOW (flows/weather_pipeline.py)               |
+|               Jadwal Harian Cron: "0 6 * * *" (Asia/Jakarta)          |
++-----------------------------------------------------------------------+
+                                    |
+                                    v
++-----------------------------------------------------------------------+
+| 1. EXTRACT (src/extract.py)                                           |
+|    @task(retries=2, retry_delay_seconds=5)                            |
+|    - Penarikan API Open-Meteo (5 kota Jabodetabek) + try-except       |
+|    - Output: data/raw/weather_raw.csv (4.440 baris)                   |
++-----------------------------------------------------------------------+
+                                    |
+                                    v
++-----------------------------------------------------------------------+
+| 2. TRANSFORM (src/transform.py)                                       |
+|    @task                                                              |
+|    - Validasi kolom, konversi datetime & numerik                      |
+|    - Deduplikasi ["kota", "time"] & penanganan missing values         |
+|    - Klasifikasi 'kategori_cuaca' & agregasi harian per kota          |
+|    - Output: data/processed/weather_clean.csv (4.440 baris)           |
++-----------------------------------------------------------------------+
+                                    |
+                                    v
++-----------------------------------------------------------------------+
+| 3. LOAD (src/load.py)                                                 |
+|    @task                                                              |
+|    - Pemuatan ke SQLite (data/weather.db -> tabel weather_jabodetabek)|
+|    - Verifikasi jumlah baris tersimpan di database (4.440 baris)      |
++-----------------------------------------------------------------------+
 ```
 
 ---
 
-## 2. Diagram Arsitektur dan Alur Data Pipeline
+## 2. Hasil Pengujian & Verifikasi Data Pipeline
 
-```text
-                    +-------------------------------------------------------------------+
-                    |               PREFECT FLOW (flows/weather_pipeline.py)            |
-                    |        Jadwal Harian Cron: "0 6 * * *" (Asia/Jakarta)             |
-                    +-------------------------------------------------------------------+
-                                                      |
-                                                      v
-                    +-------------------------------------------------------------------+
-                    | 1. EXTRACT (src/extract.py)                                       |
-                    |    @task(retries=2, retry_delay_seconds=5)                        |
-                    |    - Open-Meteo API (format=csv, skiprows=2, Asia/Jakarta)        |
-                    |    - try-except HTTP/koneksi untuk 5 kota Jabodetabek             |
-                    |    - Output: data/raw/weather_raw.csv                             |
-                    +-------------------------------------------------------------------+
-                                                      |
-                                                      v
-                    +-------------------------------------------------------------------+
-                    | 2. TRANSFORM (src/transform.py)                                   |
-                    |    @task                                                          |
-                    |    - Validasi kolom wajib, konversi datetime & tipe numerik       |
-                    |    - Deduplikasi ["kota", "time"] & penanganan missing values     |
-                    |    - Kolom 'kategori_cuaca' (Cerah/Berawan/Hujan Ringan/Lebat)    |
-                    |    - Agregasi harian: 'avg_temp_daily', 'total_precipitation_daily'|
-                    |    - Output: data/processed/weather_clean.csv                     |
-                    +-------------------------------------------------------------------+
-                                                      |
-                                                      v
-                    +-------------------------------------------------------------------+
-                    | 3. LOAD (src/load.py)                                             |
-                    |    @task                                                          |
-                    |    - Muat ke SQLite (data/weather.db -> tabel weather_jabodetabek)|
-                    |    - Verifikasi log jumlah baris tersimpan di database            |
-                    +-------------------------------------------------------------------+
-```
+### A. Ringkasan Metrik Pemrosesan ETL
+
+| Tahapan Pipeline | Artefak Output | Jumlah Baris | Status Validasi |
+| :--- | :--- | :---: | :--- |
+| **Extract** | `data/raw/weather_raw.csv` | 4.440 | Berhasil ditarik (888 jam × 5 kota) |
+| **Transform** | `data/processed/weather_clean.csv` | 4.440 | Lolos validasi skema, 0 duplikat, 0 null |
+| **Load** | `data/weather.db` (`weather_jabodetabek`) | 4.440 | Terverifikasi melalui query SQLite |
+
+### B. Ringkasan Hasil Analisis Cuaca Wilayah Jabodetabek
+
+Berdasarkan hasil query pada tabel `weather_jabodetabek` selama periode observasi (37 hari / 888 jam per kota), diperoleh ringkasan statistik sebagai berikut:
+
+| Kota | Rata-Rata Suhu (`°C`) | Total Akumulasi Curah Hujan (`mm`) | Karakteristik Dominan |
+| :--- | :---: | :---: | :--- |
+| **Jakarta** | 28,22 | 303,0 | Suhu rata-rata tertinggi |
+| **Bekasi** | 28,16 | 336,9 | Suhu hangat dengan hujan moderat |
+| **Tangerang** | 27,79 | 374,4 | Curah hujan menengah-tinggi |
+| **Depok** | 27,30 | 398,8 | Akumulasi curah hujan tertinggi |
+| **Bogor** | 27,08 | 381,3 | Suhu rata-rata paling sejuk |
+
+**Distribusi Klasifikasi Kondisi Cuaca (Total 4.440 Observasi Jam):**
+- **Hujan Ringan:** 2.024 jam (45,59%)
+- **Berawan:** 1.857 jam (41,82%)
+- **Cerah:** 521 jam (11,73%)
+- **Hujan Lebat:** 38 jam (0,86%)
 
 ---
 
-## 3. Dokumentasi Proses Extract, Transform, dan Load
+## 3. Bukti Eksekusi Database & Monitoring Prefect
 
-1. **Extract (`src/extract.py`)**
-   - Mengambil data cuaca per jam dari `https://api.open-meteo.com/v1/forecast` untuk 5 kota Jabodetabek dengan `try-except` penanganan `requests.RequestException`, retry otomatis (`retries=2, retry_delay_seconds=5`), dan logging (`get_run_logger()`).
-   - Membaca CSV dengan `skiprows=2`, menambahkan kolom `kota`, dan menyimpan salinan mentah ke `data/raw/weather_raw.csv`.
-2. **Transform (`src/transform.py`)**
-   - Memvalidasi kolom wajib dan mengonversi tipe data (`pd.to_datetime` untuk `time` serta `pd.to_numeric` untuk metrik cuaca).
-   - Menghapus duplikat berdasarkan `["kota", "time"]` dan menangani nilai kosong (`fillna(0.0)` / `ffill().bfill()`).
-   - Mengklasifikasikan `kategori_cuaca` (`Cerah`, `Berawan`, `Hujan Ringan`, `Hujan Lebat`) dan menghitung agregasi harian per kota (`avg_temp_daily`, `total_precipitation_daily`), lalu menyimpan hasilnya ke `data/processed/weather_clean.csv`.
-3. **Load (`src/load.py`)**
-   - Memuat dataset bersih ke tabel `weather_jabodetabek` pada database SQLite `data/weather.db` menggunakan `sqlite3` dan `df.to_sql(..., if_exists="replace", index=False)`, lalu mencatat jumlah baris terverifikasi dari tabel database.
+### A. Verifikasi Penyimpanan Database SQLite
+Pengujian pemuatan data ke tabel `weather_jabodetabek` menunjukkan seluruh 4.440 rekaman berhasil disimpan dengan tipe data yang sesuai (`TEXT`, `REAL`, `INTEGER`).
 
----
+![Verifikasi Database SQLite](assets/sqlite_verification.png)
 
-## 4. Bukti Dataset Awal, Dataset Bersih & Database SQLite
+### B. Dokumentasi Pengujian, Orkestrasi & Deployment Prefect
+Pipeline telah diuji secara end-to-end serta didaftarkan menggunakan `deploy.py` pada work pool `default-pool` dengan jadwal otomatis setiap pukul 06.00 WIB (`0 6 * * *`) dan berhasil dieksekusi dengan status **Completed**.
 
-- **Raw Dataset**: `data/raw/weather_raw.csv`
-- **Processed Dataset**: `data/processed/weather_clean.csv`
-- **Database SQLite**: `data/weather.db` (tabel `weather_jabodetabek`)
-
-| Kolom Output | Keterangan |
-| :--- | :--- |
-| `kota` | Nama kota (`Jakarta`, `Bogor`, `Depok`, `Tangerang`, `Bekasi`) |
-| `time` | Timestamp per jam (`Asia/Jakarta`) |
-| `temperature_2m` | Suhu udara (°C) |
-| `relative_humidity_2m` | Kelembapan relatif (%) |
-| `precipitation` | Curah hujan per jam (mm) |
-| `wind_speed_10m` | Kecepatan angin (km/h) |
-| `kategori_cuaca` | `Cerah`, `Berawan`, `Hujan Ringan`, atau `Hujan Lebat` |
-| `avg_temp_daily` | Rata-rata suhu harian per kota (°C) |
-| `total_precipitation_daily` | Total curah hujan harian per kota (mm) |
-
-Perintah untuk memeriksa isi tabel SQLite sebagai bukti database:
-```bash
-python -c "import sqlite3, pandas as pd; conn = sqlite3.connect('data/weather.db'); print(pd.read_sql('SELECT kota, COUNT(*) AS total_baris, ROUND(AVG(avg_temp_daily), 2) AS rata_suhu FROM weather_jabodetabek GROUP BY kota', conn))"
-```
+![Bukti Pengujian 1](assets/proof1.jpeg)
+![Bukti Pengujian 2](assets/proof2.jpeg)
+![Bukti Pengujian 3](assets/proof3.jpeg)
+![Bukti Pengujian 4](assets/proof4.jpeg)
+![Bukti Pengujian 5](assets/proof5.jpeg)
+![Bukti Pengujian 6](assets/proof6.jpeg)
+![Bukti Pengujian 7](assets/proof7.jpeg)
+![Bukti Pengujian 8](assets/proof8.jpeg)
+![Bukti Pengujian 9](assets/proof9.jpeg)
 
 ---
 
-## 5. Cara Menjalankan Pipeline Secara Lokal
+## 4. Cara Menjalankan Pipeline Secara Lokal
 
-### Instalasi Virtual Environment
-
-**Windows (PowerShell):**
-```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-```
-
-**Linux / macOS:**
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-```
-
-### Menjalankan Flow Lokal
-```bash
-python flows/weather_pipeline.py
-```
-
----
-
-## 6. Deployment, Scheduling, dan Monitoring Prefect Dashboard
-
-1. **Terminal 1 — Jalankan Prefect Server:**
+1. **Aktivasi Environment & Instalasi Dependensi:**
+   ```bash
+   python -m venv .venv
+   .\.venv\Scripts\Activate.ps1
+   pip install -r requirements.txt
+   ```
+2. **Menjalankan Alur ETL Lokal:**
+   ```bash
+   python flows/weather_pipeline.py
+   ```
+3. **Menjalankan Prefect Server & Deployment:**
    ```bash
    prefect server start
-   ```
-   Dashboard Prefect dapat diakses di `http://127.0.0.1:4200`.
-
-2. **Terminal 2 — Buat Work Pool & Daftarkan Deployment (`deploy.py`):**
-   ```powershell
-   $env:PREFECT_API_URL = "http://127.0.0.1:4200/api"
-   prefect work-pool create default-pool --type process
    python deploy.py
-   ```
-   *(Di Linux/macOS gunakan `export PREFECT_API_URL="http://127.0.0.1:4200/api"`)*
-
-3. **Terminal 3 — Jalankan Prefect Worker:**
-   ```powershell
-   $env:PREFECT_API_URL = "http://127.0.0.1:4200/api"
    prefect worker start --pool default-pool
    ```
 
-4. **Memicu Deployment Secara Manual (untuk pengujian & screenshot dashboard):**
-   ```bash
-   prefect deployment run "jabodetabek-weather-pipeline/jabodetabek-weather-daily"
-   ```
-
-### Checklist Bukti Laporan Akhir Proyek
-1. Source code Python & implementasi Prefect (`src/`, `flows/weather_pipeline.py`, `deploy.py`)
-2. Dataset awal (`data/raw/weather_raw.csv`)
-3. Dataset hasil transformasi (`data/processed/weather_clean.csv` & query `data/weather.db`)
-4. Diagram arsitektur & alur data pipeline (Bagian 2 di atas)
-5. Dokumentasi proses Extract, Transform, dan Load (Bagian 3 di atas)
-6. Bukti implementasi Flow, Task, dependency, dan parameter (log eksekusi `flows/weather_pipeline.py`)
-7. Bukti deployment & konfigurasi scheduling (`deploy.py` & tab **Deployments** di Prefect UI)
-8. Screenshot Prefect Dashboard yang menunjukkan hasil monitoring workflow (tab **Flow Runs** & grafik **Task Runs**)
-
 ---
 
-## 7. Pembagian Peran Anggota Kelompok (Kelompok 3)
+## 5. Pembagian Peran Anggota Kelompok (Kelompok 3)
 
 | No | Nama Anggota | NIM | Peran | Tanggung Jawab |
-| :---: | :--- | :--- | :--- | :--- |
-| 1 | Daffa Adriansyah | 2510514033 | **Extract Engineer** | Mengembangkan `src/extract.py` (integrasi Open-Meteo API, loop 5 kota, retry, raw CSV). |
-| 2 | Muhammad Farand Danendra | 2510514025 | **Transform Engineer** | Mengembangkan `src/transform.py` (validasi, deduplikasi, missing values, kategori cuaca, agregasi harian). |
-| 3 | Benaya Alexander Manuel | 2510514007 | **Load & Database Engineer** | Mengembangkan `src/load.py` (pemuatan & verifikasi tabel SQLite `weather_jabodetabek`). |
-| 4 | Ziohamdan Putra Yudhana | 2510514012 | **Orchestration Engineer** | Mengembangkan `flows/weather_pipeline.py` (alur `@flow`, parameter, dependency, dan error handling). |
-| 5 | Abimanyu Daffa Saputra | 2510514032 | **Deployment & Scheduling** | Mengembangkan `deploy.py` (konfigurasi deployment Prefect, jadwal Cron, work pool, dan worker). |
-| 6 | Irsyad Fadhil | 2510514034 | **QA & Testing Engineer** | Pengujian end-to-end pipeline, validasi data output CSV/SQLite, serta bukti screenshot Prefect Dashboard. |
-| 7 | Bramantyo Danadyaksa Wibawanto | 2510514008 | **Documentation & Report Lead** | Menyusun `README.md`, diagram arsitektur, dan kompilasi laporan akhir proyek. |
+| :--- | :--- | :---: | :--- | :--- |
+| 1 | Daffa Adriansyah | 2510514033 | Extract Engineer | Mengembangkan `src/extract.py` (integrasi Open-Meteo API, loop 5 kota, retry, raw CSV). |
+| 2 | Muhammad Farand Danendra | 2510514025 | Transform Engineer | Mengembangkan `src/transform.py` (validasi, deduplikasi, missing values, kategori cuaca, agregasi harian). |
+| 3 | Benaya Alexander Manuel | 2510514007 | Load & Database Engineer | Mengembangkan `src/load.py` (pemuatan & verifikasi tabel SQLite `weather_jabodetabek`). |
+| 4 | Ziohamdan Putra Yudhana | 2510514012 | Orchestration Engineer | Mengembangkan `flows/weather_pipeline.py` (alur `@flow`, parameter, dependency, dan error handling). |
+| 5 | Abimanyu Daffa Saputra | 2510514032 | Deployment & Scheduling | Mengembangkan `deploy.py` (konfigurasi deployment Prefect, jadwal Cron, work pool, dan worker). |
+| 6 | Irsyad Fadhil | 2510514034 | QA & Testing Engineer | Pengujian end-to-end pipeline, validasi data output CSV/SQLite, serta bukti screenshot Prefect Dashboard. |
+| 7 | Bramantyo Danadyaksa Wibawanto | 2510514008 | Documentation & Report Lead | Menyusun `README.md`, diagram arsitektur, dan kompilasi laporan akhir proyek. |
